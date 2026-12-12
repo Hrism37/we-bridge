@@ -177,7 +177,7 @@ class SteamSession(
     }
 
     private fun depotKeyHint(r: EResult): String = when (r) {
-        EResult.AccessDenied, EResult.Denied ->
+        EResult.AccessDenied, EResult.InsufficientPrivilege ->
             "需要登录拥有 Wallpaper Engine 的 Steam 账号才能取到 depot key"
         EResult.Fail, EResult.Invalid ->
             "Steam 拒绝了 depot key 请求"

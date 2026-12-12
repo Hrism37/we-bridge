@@ -168,14 +168,6 @@ class BytesPayload(private val bytes: ByteArray) : Payload {
 
 // ---------------------------------------------------------------- 小端工具
 
-private fun java.io.RandomAccessFile.readIntLE(): Int {
-    val b = ByteArray(4).also { readFully(it) }
-    return (b[0].toInt() and 0xFF) or
-        ((b[1].toInt() and 0xFF) shl 8) or
-        ((b[2].toInt() and 0xFF) shl 16) or
-        ((b[3].toInt() and 0xFF) shl 24)
-}
-
 private fun java.io.OutputStream.writeIntLE(v: Int) {
     write(v and 0xFF)
     write((v ushr 8) and 0xFF)

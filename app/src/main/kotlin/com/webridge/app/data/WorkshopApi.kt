@@ -3,8 +3,11 @@ package com.webridge.app.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -50,7 +53,7 @@ object WorkshopApi {
             form.append("itemcount=").append(ids.size).append('&')
             form.append("publishedfileids[$i]=").append(id).append('&')
         }
-        val body = form.toString().trimEnd('&').toRequestBody()
+        val body = form.toString().trimEnd('&').toRequestBody(FORM)
         val request = Request.Builder()
             .url("$BASE/ISteamRemoteStorage/GetPublishedFileDetails/v1/")
             .post(body)
@@ -97,14 +100,7 @@ object WorkshopApi {
         return out.sortedBy { order[it.id] ?: Int.MAX_VALUE }
     }
 
-    private fun String.toRequestBody(): okhttp3.RequestBody =
-        okhttp3.RequestBody.create(
-            "application/x-www-form-urlencoded".toMediaType(),
-            this,
-        )
-
-    private fun String.toMediaType(): okhttp3.MediaType =
-        okhttp3.MediaType.parse("application/x-www-form-urlencoded")!!
+    private val FORM: MediaType = "application/x-www-form-urlencoded".toMediaType()
 
     /** 直接解析 Steam 作品链接：id、?id=、&id=、/sharedfiles/filedetails/?id= */
     fun parseId(input: String): Long? {
