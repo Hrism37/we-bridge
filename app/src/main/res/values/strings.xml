@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WE Bridge</string>
+    <string name="notif_channel">下载任务</string>
+    <string name="notif_title">正在下载壁纸</string>
+    <string name="notif_text">留在后台也能继续</string>
+</resources>

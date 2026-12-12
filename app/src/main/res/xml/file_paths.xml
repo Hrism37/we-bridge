@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 交给 Wallpaper Engine 导入的 MPKG 放在缓存里的 exports -->
+    <external-files-path name="exports" path="exports/" />
+    <cache-path name="cache_exports" path="exports/" />
+    <external-path name="external_dsh" path="DSH/" />
+</paths>

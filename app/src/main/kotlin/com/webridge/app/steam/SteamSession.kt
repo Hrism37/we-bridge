@@ -1,0 +1,327 @@
+package com.webridge.app.steam
+
+import `in`.dragonbra.javasteam.enums.EResult
+import `in`.dragonbra.javasteam.steam.cdn.Client
+import `in`.dragonbra.javasteam.steam.cdn.DepotChunk
+import `in`.dragonbra.javasteam.steam.cdn.Server
+import `in`.dragonbra.javasteam.steam.handlers.steamapps.SteamApps
+import `in`.dragonbra.javasteam.steam.handlers.steamapps.callback.DepotKeyCallback
+import `in`.dragonbra.javasteam.steam.handlers.steamcontent.SteamContent
+import `in`.dragonbra.javasteam.steam.handlers.steamuser.LogOnDetails
+import `in`.dragonbra.javasteam.steam.handlers.steamuser.SteamUser
+import `in`.dragonbra.javasteam.steam.handlers.steamuser.callback.LoggedOnCallback
+import `in`.dragonbra.javasteam.steam.steamclient.SteamClient
+import `in`.dragonbra.javasteam.steam.steamclient.callbackmgr.CallbackManager
+import `in`.dragonbra.javasteam.steam.steamclient.callbackmgr.CallbackMsg
+import `in`.dragonbra.javasteam.steam.steamclient.callbacks.ConnectedCallback
+import `in`.dragonbra.javasteam.steam.steamclient.callbacks.DisconnectedCallback
+import `in`.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration
+import `in`.dragonbra.javasteam.networking.steam3.ProtocolTypes
+import `in`.dragonbra.javasteam.types.ChunkData
+import `in`.dragonbra.javasteam.types.DepotManifest
+import `in`.dragonbra.javasteam.types.FileData
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Steam 匿名会话。
+ *
+ * 工坊 depot 是 431960，应用 id 也是 431960。
+ * 未登录（匿名）时拿 depot key 可能被拒；调用方负责回退到提示登录。
+ */
+class SteamSession(
+    private val cacheDir: File,
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build(),
+) {
+    companion object {
+        const val APP_ID = 431960
+        const val DEPOT_ID = 431960
+        const val BRANCH = "public"
+    }
+
+    class SteamException(message: String, val result: EResult? = null) : Exception(message)
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile private var client: SteamClient? = null
+    @Volatile private var pump: Job? = null
+    @Volatile private var logonResult: CompletableDeferred<LoggedOnCallback>? = null
+    @Volatile private var connected: CompletableDeferred<Boolean>? = null
+
+    val isReady: Boolean get() = client?.isConnected == true && keyCache.isNotEmpty()
+
+    private val keyCache = HashMap<Int, ByteArray>()
+
+    // ------------------------------------------------------------ 连接 / 登录
+
+    private suspend fun ensureConnected(): SteamClient {
+        client?.let { if (it.isConnected) return it }
+        disconnect()
+
+        val cfg = SteamConfiguration.create { b ->
+            b.withConnectionTimeout(15_000L)
+            b.withHttpClient(http)
+            b.withProtocolTypes(ProtocolTypes.TCP)
+        }
+        val c = SteamClient(cfg)
+        val cm = CallbackManager(c)
+        val conn = CompletableDeferred<Boolean>()
+        val logged = CompletableDeferred<LoggedOnCallback>()
+        connected = conn
+        logonResult = logged
+
+        cm.subscribe(ConnectedCallback::class.java) { conn.complete(true) }
+        cm.subscribe(DisconnectedCallback::class.java) { _ -> conn.complete(false) }
+        cm.subscribe(LoggedOnCallback::class.java) { cb -> logged.complete(cb) }
+
+        pump = scope.launch {
+            while (isActive) {
+                runCatching { cm.runWaitCallbacks(1000L) }
+                delay(40)
+            }
+        }
+
+        c.connect()
+        val ok = withTimeoutOrNull(20_000L) { conn.await() } ?: false
+        if (!ok) {
+            disconnect()
+            throw SteamException("连接 Steam 服务器超时")
+        }
+        client = c
+        return c
+    }
+
+    suspend fun logOnAnonymous(): String = withContext(Dispatchers.IO) {
+        val c = ensureConnected()
+        val user = c.getHandler(SteamUser::class.java) ?: throw SteamException("SteamUser 不可用")
+        val logged = logonResult ?: throw SteamException("回调未就绪")
+        user.logOnAnonymous()
+        val cb = withTimeoutOrNull(30_000L) { logged.await() } ?: throw SteamException("登录超时")
+        if (cb.result != EResult.OK) {
+            throw SteamException("匿名登录失败：${cb.result}", cb.result)
+        }
+        steamId = cb.clientSteamID?.convertToUInt64() ?: 0L
+        "匿名"
+    }
+
+    suspend fun logOn(username: String, refreshToken: String): String = withContext(Dispatchers.IO) {
+        val c = ensureConnected()
+        val user = c.getHandler(SteamUser::class.java) ?: throw SteamException("SteamUser 不可用")
+        val logged = logonResult ?: throw SteamException("回调未就绪")
+        val details = LogOnDetails().apply {
+            this.username = username
+            this.accessToken = refreshToken
+            this.shouldRememberPassword = true
+            this.loginID = ((System.nanoTime() and 0x3FFFFFFF).toInt()).coerceAtLeast(1)
+            this.machineName = "WE Bridge"
+        }
+        user.logOn(details)
+        val cb = withTimeoutOrNull(40_000L) { logged.await() } ?: throw SteamException("登录超时")
+        if (cb.result != EResult.OK) {
+            throw SteamException("登录失败：${cb.result}", cb.result)
+        }
+        steamId = cb.clientSteamID?.convertToUInt64() ?: 0L
+        username.ifBlank { "已登录" }
+    }
+
+    var steamId: Long = 0L
+        private set
+
+    fun disconnect() {
+        runCatching { pump?.cancel() }
+        pump = null
+        runCatching { client?.disconnect() }
+        client = null
+    }
+
+    fun close() {
+        disconnect()
+        scope.cancel()
+    }
+
+    // ------------------------------------------------------------ depot key
+
+    private suspend fun depotKey(depotId: Int = DEPOT_ID, appId: Int = APP_ID): ByteArray {
+        keyCache[depotId]?.let { return it }
+        val c = client ?: throw SteamException("未连接")
+        val apps = c.getHandler(SteamApps::class.java) ?: throw SteamException("SteamApps 不可用")
+        val job = apps.getDepotDecryptionKey(depotId, appId)
+        job.timeout = 60_000L
+        val cb: DepotKeyCallback = withContext(Dispatchers.IO) {
+            job.toFuture().get(60, TimeUnit.SECONDS)
+        }
+        if (cb.result != EResult.OK || cb.depotKey.isEmpty()) {
+            throw SteamException(depotKeyHint(cb.result), cb.result)
+        }
+        keyCache[depotId] = cb.depotKey
+        return cb.depotKey
+    }
+
+    private fun depotKeyHint(r: EResult): String = when (r) {
+        EResult.AccessDenied, EResult.Denied ->
+            "需要登录拥有 Wallpaper Engine 的 Steam 账号才能取到 depot key"
+        EResult.Fail, EResult.Invalid ->
+            "Steam 拒绝了 depot key 请求"
+        else -> "取 depot key 失败：$r"
+    }
+
+    // ------------------------------------------------------------ CDN
+
+    private suspend fun pickServers(c: SteamClient): List<Server> {
+        val content = c.getHandler(SteamContent::class.java) ?: throw SteamException("SteamContent 不可用")
+        val list = content.getServersForSteamPipe(null, 20, scope).await()
+        val filtered = list.filter { s ->
+            !s.useAsProxy &&
+                (s.type.isNullOrBlank() || s.type == "SteamCache" || s.type == "CDN") &&
+                (s.allowedAppIds.isEmpty() || s.allowedAppIds.contains(APP_ID))
+        }
+        val https = filtered.filter { it.protocol == Server.ConnectionProtocol.HTTPS }
+        val pool = (if (https.isNotEmpty()) https else filtered.filter { it.protocol == Server.ConnectionProtocol.HTTP })
+        if (pool.isEmpty()) throw SteamException("没有可用 CDN 节点")
+        return pool.sortedBy { it.weightedLoad }
+    }
+
+    // ------------------------------------------------------------ 下载主流程
+
+    /**
+     * 下载一个工坊作品的 manifest 里的全部文件到 [destDir]。
+     *
+     * @param manifestId 来自 GetPublishedFileDetails 的 hcontent_file
+     */
+    suspend fun download(
+        manifestId: Long,
+        destDir: File,
+        concurrency: Int = 4,
+        onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
+        onLog: (String) -> Unit = {},
+    ): File = withContext(Dispatchers.IO) {
+        if (manifestId <= 0L) throw SteamException("这个作品没有 manifest id")
+        val c = client ?: throw SteamException("未连接 Steam")
+        destDir.mkdirs()
+
+        val key = depotKey()
+        onLog("拿到 depot key")
+
+        val servers = pickServers(c)
+        onLog("CDN 节点 ${servers.size} 个")
+
+        val content = c.getHandler(SteamContent::class.java) ?: throw SteamException("SteamContent 不可用")
+        val requestCode = content
+            .getManifestRequestCode(DEPOT_ID, APP_ID, manifestId, BRANCH, null, scope)
+            .await()
+        if (requestCode == 0L) throw SteamException("Steam 未授权这个 manifest（作品可能已下架或需要登录）")
+
+        val cdn = Client(c)
+        var manifest: DepotManifest? = null
+        var lastError: Throwable? = null
+        for (s in servers.take(4)) {
+            try {
+                val token = runCatching {
+                    content.getCDNAuthToken(APP_ID, DEPOT_ID, s.host ?: "", scope).await()
+                }.getOrNull()?.takeIf { it.result == EResult.OK }?.token?.trimStart('?')?.ifEmpty { null }
+
+                manifest = cdn.downloadManifestFuture(DEPOT_ID, manifestId, requestCode, s, key, null, token)
+                    .get(45, TimeUnit.SECONDS)
+                if (manifest != null) break
+            } catch (t: Throwable) {
+                lastError = t
+                onLog("节点 ${s.host} 失败，换下一个")
+            }
+        }
+        val m = manifest ?: throw SteamException("manifest 下载失败：${lastError?.message ?: "无可用节点"}")
+
+        if (m.filenamesEncrypted) {
+            if (!m.decryptFilenames(key)) throw SteamException("文件名解密失败，depot key 可能不对")
+        }
+
+        val files = m.files.filter {
+            !it.flags.contains(`in`.dragonbra.javasteam.enums.EDepotFileFlag.Directory) &&
+                !it.flags.contains(`in`.dragonbra.javasteam.enums.EDepotFileFlag.Symlink) &&
+                it.totalSize > 0
+        }
+        val total = files.sumOf { it.totalSize }
+        onLog("${files.size} 个文件，共 ${total / 1024 / 1024} MB")
+
+        val done = AtomicLong(0)
+        val sem = Semaphore(concurrency.coerceIn(1, 8))
+        val server = servers.first()
+
+        files.map { file ->
+            scope.launch {
+                sem.withPermit {
+                    writeFile(cdn, server, null, file, key, destDir, done, total, onProgress)
+                }
+            }
+        }.forEach { it.join() }
+
+        onProgress(total, total)
+        destDir
+    }
+
+    private suspend fun writeFile(
+        cdn: Client,
+        server: Server,
+        token: String?,
+        file: FileData,
+        key: ByteArray,
+        destDir: File,
+        done: AtomicLong,
+        total: Long,
+        onProgress: (Long, Long) -> Unit,
+    ) {
+        val out = File(destDir, file.fileName)
+        if (out.parentFile?.exists() == false) out.parentFile?.mkdirs()
+        RandomAccessFile(out, "rw").use { raf ->
+            raf.setLength(0)
+            file.chunks.sortedBy { it.offset }.forEach { chunk: ChunkData ->
+                val plain = downloadChunk(cdn, server, token, chunk, key)
+                raf.seek(chunk.offset)
+                raf.write(plain)
+                val n = done.addAndGet(plain.size.toLong())
+                onProgress(n, total)
+            }
+        }
+    }
+
+    private suspend fun downloadChunk(
+        cdn: Client,
+        server: Server,
+        token: String?,
+        chunk: ChunkData,
+        key: ByteArray,
+    ): ByteArray {
+        var last: Throwable? = null
+        repeat(3) { attempt ->
+            try {
+                val encrypted = ByteArray(chunk.compressedLength)
+                cdn.downloadDepotChunk(DEPOT_ID, chunk, server, encrypted, null, null, token)
+                val plain = ByteArray(chunk.uncompressedLength)
+                val n = DepotChunk.process(chunk, encrypted, plain, key)
+                return if (n == plain.size) plain else plain.copyOf(n)
+            } catch (t: Throwable) {
+                last = t
+                delay(400L * (attempt + 1))
+            }
+        }
+        throw SteamException("分块下载失败：${last?.message}")
+    }
+}
