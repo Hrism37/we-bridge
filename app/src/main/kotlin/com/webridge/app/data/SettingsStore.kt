@@ -23,6 +23,9 @@ object SettingsStore {
         concurrency = prefs.getInt("concurrency", 4),
         autoImport = prefs.getBoolean("auto_import", false),
         keepSource = prefs.getBoolean("keep_source", true),
+        accelerate = prefs.getBoolean("accelerate", true),
+        proxyUrl = prefs.getString("proxy_url", "").orEmpty(),
+        keepAlive = prefs.getBoolean("keep_alive", true),
     )
 
     fun save(s: Settings) {
@@ -31,6 +34,9 @@ object SettingsStore {
             .putInt("concurrency", s.concurrency.coerceIn(1, 8))
             .putBoolean("auto_import", s.autoImport)
             .putBoolean("keep_source", s.keepSource)
+            .putBoolean("accelerate", s.accelerate)
+            .putString("proxy_url", s.proxyUrl.trim())
+            .putBoolean("keep_alive", s.keepAlive)
             .apply()
     }
 

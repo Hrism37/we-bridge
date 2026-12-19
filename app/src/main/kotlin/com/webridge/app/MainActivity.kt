@@ -8,15 +8,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.webridge.app.ui.AppRoot
-import com.webridge.app.ui.BridgeColors
+import com.webridge.app.ui.BridgeTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -31,7 +29,7 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
 
         setContent {
-            MaterialTheme(colorScheme = BridgeColors) {
+            BridgeTheme {
                 val vm: AppViewModel = viewModel()
                 val state by vm.state.collectAsStateWithLifecycle()
                 val link by pendingLink

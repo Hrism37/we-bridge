@@ -9,22 +9,27 @@ import com.webridge.app.data.Packager
 import com.webridge.app.data.Paths
 import com.webridge.app.data.SettingsStore
 import com.webridge.app.data.WorkshopApi
+import com.webridge.app.net.SteamNet
 import com.webridge.app.steam.SteamSession
 import com.webridge.app.ui.Actions
 import com.webridge.app.ui.AppState
 import com.webridge.app.ui.Kind
 import com.webridge.app.ui.Settings
+import com.webridge.app.ui.ShizukuState
 import com.webridge.app.ui.Stage
 import com.webridge.app.ui.SteamState
 import com.webridge.app.ui.Wallpaper
 import com.webridge.app.ui.WeState
+import com.webridge.app.work.ExitGuard
 import com.webridge.app.work.KeepAliveService
+import com.webridge.app.work.ShizukuKeeper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -37,17 +42,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
     private val _state = MutableStateFlow(AppState(settings = SettingsStore.load()))
     val state: StateFlow<AppState> = _state.asStateFlow()
 
-    private val steam = SteamSession(File(app.cacheDir, "steam"))
+    private val steam: SteamSession by lazy { SteamSession(File(app.cacheDir, "steam")) }
     private val jobs = HashMap<Long, Job>()
     private val jobsLock = Mutex()
     private val connectLock = Mutex()
+    private val shizukuListener: (ShizukuState) -> Unit = { s ->
+        _state.update { it.copy(shizuku = s) }
+    }
 
     init {
+        val initialSettings = _state.value.settings
+        SteamNet.configure(initialSettings.accelerate, initialSettings.proxyUrl)
+        ExitGuard.setEnabled(initialSettings.keepAlive)
+        ShizukuKeeper.init(app)
+        ShizukuKeeper.addListener(shizukuListener)
         _state.update {
             it.copy(
                 we = if (ImportBridge.isInstalled(app)) WeState.INSTALLED else WeState.MISSING,
                 cacheBytes = Paths.cacheBytes(),
             )
+        }
+        viewModelScope.launch {
+            state.collect { s -> ExitGuard.onState(s.wallpapers, s.busy) }
         }
         // 打开就先把 Steam 连上，用户点下载时不至于干等。
         viewModelScope.launch {
@@ -56,6 +72,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
     }
 
     override fun onCleared() {
+        ShizukuKeeper.removeListener(shizukuListener)
         steam.close()
         super.onCleared()
     }
@@ -347,8 +364,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
     // ------------------------------------------------------------ 杂项
 
     override fun saveSettings(s: Settings) {
+        val old = _state.value.settings
         SettingsStore.save(s)
         _state.update { it.copy(settings = s) }
+        ExitGuard.setEnabled(s.keepAlive)
+        if (old.accelerate != s.accelerate || old.proxyUrl.trim() != s.proxyUrl.trim()) {
+            SteamNet.configure(s.accelerate, s.proxyUrl)
+            viewModelScope.launch {
+                steam.disconnect()
+                runCatching { ensureSteam() }
+            }
+        }
+        if (old.keepAlive != s.keepAlive) {
+            ShizukuKeeper.apply(s.keepAlive)
+        }
+    }
+
+    override fun requestShizukuPermission() {
+        when (ShizukuKeeper.state()) {
+            ShizukuState.UNAVAILABLE -> toast("未检测到 Shizuku，请先安装并启动 Shizuku")
+            ShizukuState.NEED_PERMISSION -> ShizukuKeeper.requestPermission()
+            ShizukuState.READY -> {
+                ShizukuKeeper.apply(_state.value.settings.keepAlive)
+                toast("Shizuku 已授权")
+            }
+        }
     }
 
     override fun clearCache() {

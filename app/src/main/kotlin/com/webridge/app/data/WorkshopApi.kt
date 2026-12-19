@@ -3,13 +3,12 @@ package com.webridge.app.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import com.webridge.app.net.SteamNet
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 
 /**
  * Steam 匿名可用的两个 Web API。
@@ -23,11 +22,8 @@ object WorkshopApi {
 
     private const val BASE = "https://api.steampowered.com"
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    // 每次取当前配置的共享客户端（SteamNet.configure 重建缓存后自动生效）
+    private val client get() = SteamNet.okHttpClient()
 
     data class Item(
         val id: Long,

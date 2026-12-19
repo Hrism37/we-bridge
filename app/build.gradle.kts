@@ -102,5 +102,8 @@ dependencies {
     implementation("com.github.luben:zstd-jni:1.5.7-4@aar")
     implementation(libs.lz4.java)
     implementation(libs.xz)
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
+    implementation(libs.shizuku.aidl)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

@@ -31,6 +31,9 @@ data class Wallpaper(
 /** WE 客户端连接状态。 */
 enum class WeState { UNKNOWN, INSTALLED, MISSING }
 
+/** Shizuku 授权状态。 */
+enum class ShizukuState { UNAVAILABLE, NEED_PERMISSION, READY }
+
 /** Steam 登录状态。匿名也能下，登录更稳。 */
 sealed interface SteamState {
     data object Offline : SteamState
@@ -49,6 +52,7 @@ data class AppState(
     val toast: String? = null,
     val settings: Settings = Settings(),
     val cacheBytes: Long = 0L,
+    val shizuku: ShizukuState = ShizukuState.UNAVAILABLE,
 )
 
 data class Settings(
@@ -56,6 +60,9 @@ data class Settings(
     val concurrency: Int = 4,
     val autoImport: Boolean = false,
     val keepSource: Boolean = true,
+    val accelerate: Boolean = true,
+    val proxyUrl: String = "",
+    val keepAlive: Boolean = true,
 )
 
 /** 页面通过它发指令，实现在 AppViewModel 里。 */
@@ -73,4 +80,5 @@ interface Actions {
     fun clearCache()
     fun clearToast()
     fun refresh()
+    fun requestShizukuPermission()
 }

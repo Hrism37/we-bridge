@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import com.webridge.app.MainActivity
 import com.webridge.app.R
 
@@ -18,15 +19,31 @@ import com.webridge.app.R
  */
 class KeepAliveService : Service() {
 
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIF_ID, build("准备中"))
+        acquireWakeLock()
         return START_STICKY
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WEBridge:download").apply {
+                setReferenceCounted(false)
+                acquire(6 * 60 * 60 * 1000L)
+            }
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLock = null
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
     }
 
@@ -61,11 +78,7 @@ class KeepAliveService : Service() {
         fun start(context: Context) {
             runCatching {
                 val i = Intent(context, KeepAliveService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(i)
-                } else {
-                    context.startService(i)
-                }
+                context.startForegroundService(i)
             }
         }
 

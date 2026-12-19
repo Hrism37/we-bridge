@@ -20,6 +20,7 @@ import `in`.dragonbra.javasteam.networking.steam3.ProtocolTypes
 import `in`.dragonbra.javasteam.types.ChunkData
 import `in`.dragonbra.javasteam.types.DepotManifest
 import `in`.dragonbra.javasteam.types.FileData
+import com.webridge.app.net.SteamNet
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,11 +48,9 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class SteamSession(
     private val cacheDir: File,
-    private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build(),
 ) {
+    private val http: OkHttpClient get() = SteamNet.okHttpClient()
+
     companion object {
         const val APP_ID = 431960
         const val DEPOT_ID = 431960
@@ -81,6 +80,7 @@ class SteamSession(
             b.withConnectionTimeout(15_000L)
             b.withHttpClient(http)
             b.withProtocolTypes(ProtocolTypes.TCP)
+            b.withConnectionFactory(SteamNet.connectionFactory())
         }
         val c = SteamClient(cfg)
         val cm = CallbackManager(c)

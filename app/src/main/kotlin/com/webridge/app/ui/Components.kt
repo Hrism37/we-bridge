@@ -1,15 +1,10 @@
 package com.webridge.app.ui
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,37 +19,41 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-/** 圆角白卡片，统一描边和留白。 */
+/** 圆角卡片，统一描边、留白和表面色（亮暗都走 colorScheme）。 */
 @Composable
 fun BridgeCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(CardRadius))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
-                shape = RoundedCornerShape(CardRadius),
-            )
-            .padding(16.dp),
-        content = content,
-    )
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(CardRadius),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -66,8 +65,9 @@ fun SectionTitle(text: String, trailing: String? = null) {
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.semantics { heading() },
         )
         if (trailing != null) {
             Text(
@@ -79,109 +79,132 @@ fun SectionTitle(text: String, trailing: String? = null) {
     }
 }
 
-/** 小圆点 + 文字，表示在线状态。 */
+/** 静态的小圆点 + 文字，表示连接/登录状态；文字本身说明状态，不只靠颜色。 */
 @Composable
 fun StatusPill(text: String, tone: Color, modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "pill")
-    val pulse by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
-        label = "pulse",
-    )
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(PillRadius))
-            .background(tone.copy(alpha = 0.10f))
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .size(6.dp)
-                .alpha(pulse)
+                .size(8.dp)
                 .clip(CircleShape)
                 .background(tone),
         )
         Spacer(Modifier.width(6.dp))
-        Text(text, style = MaterialTheme.typography.labelSmall, color = tone)
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
-/** 没有网络封面时的占位：按 id 取色的渐变块 + 首字。 */
+/** 没有网络封面时的占位：按 id 从语义容器色里取一组底色 + 首字。 */
 @Composable
 fun Cover(id: Long, title: String, kind: Kind, size: Int = 52) {
+    val scheme = MaterialTheme.colorScheme
     val palette = listOf(
-        Color(0xFF0F9D8E), Color(0xFF4C6FFF), Color(0xFFE4694B),
-        Color(0xFF9B5DE5), Color(0xFF2A9D8F), Color(0xFFE9A23B),
+        scheme.primaryContainer to scheme.onPrimaryContainer,
+        scheme.secondaryContainer to scheme.onSecondaryContainer,
+        scheme.tertiaryContainer to scheme.onTertiaryContainer,
     )
-    val a = palette[(id % palette.size).toInt()]
-    val b = palette[((id / 7 + 3) % palette.size).toInt()]
+    val index = (((id % palette.size) + palette.size) % palette.size).toInt()
+    val (bg, fg) = palette[index]
     Box(
         modifier = Modifier
             .size(size.dp)
-            .clip(RoundedCornerShape(size.dp / 3))
-            .background(Brush.linearGradient(listOf(a, b))),
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = title.trim().take(1).ifBlank { "W" },
-            color = Color.White,
+            color = fg,
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
         )
     }
 }
 
-/** 带高光的进度条，运行时是流动的。 */
+/** 静态进度条（只有数值变化时的有限过渡，没有循环高光）。 */
 @Composable
 fun BridgeProgress(fraction: Float, modifier: Modifier = Modifier) {
-    val animated by androidx.compose.animation.core.animateFloatAsState(
+    val animated by animateFloatAsState(
         targetValue = fraction.coerceIn(0f, 1f),
         animationSpec = spring(stiffness = Spring.StiffnessLow),
         label = "progress",
     )
+    val clamped = animated.coerceIn(0f, 1f)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(6.dp)
             .clip(RoundedCornerShape(PillRadius))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .semantics { progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f) },
     ) {
-        if (animated > 0.001f) {
+        if (clamped > 0.001f) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(animated)
+                    .fillMaxWidth(clamped)
                     .height(6.dp)
                     .clip(RoundedCornerShape(PillRadius))
-                    .background(shimmerBrush()),
+                    .background(MaterialTheme.colorScheme.primary),
             )
         }
     }
 }
 
-/** 缩进的一行小字，用于键值对。 */
+/** 键值对一行，值可以折行。 */
 @Composable
 fun KeyValue(key: String, value: String, tone: Color = MaterialTheme.colorScheme.onSurface) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        Text(key, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.bodySmall, color = tone)
+        Text(
+            key,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            value,
+            modifier = Modifier.weight(1.6f),
+            style = MaterialTheme.typography.bodySmall,
+            color = tone,
+            textAlign = TextAlign.End,
+        )
     }
 }
 
-/** 空状态。 */
+/** 空状态：说明原因和下一步。 */
 @Composable
 fun EmptyHint(title: String, detail: String) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(6.dp))
-        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
