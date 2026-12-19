@@ -226,11 +226,12 @@ fun SettingsScreen(state: AppState, actions: Actions) {
                 val proxyValid = proxyTrimmed.isEmpty() ||
                     proxyTrimmed.startsWith("http://") ||
                     proxyTrimmed.startsWith("https://") ||
-                    proxyTrimmed.startsWith("socks5://")
+                    proxyTrimmed.startsWith("socks5://") ||
+                    proxyTrimmed.startsWith("socks5h://")
 
                 ToggleRow(
-                    title = "内置网络加速",
-                    detail = "内置 DoH 解析与 IP 优选，改善下载连接",
+                    title = "内置网络加速（本地反代）",
+                    detail = "本机反代接管 App 流量：Steam 域名走 DoH 优选 IP 逐个直连，连接失败自动回退",
                     checked = s.accelerate,
                     enabled = enabled,
                 ) { actions.saveSettings(state.settings.copy(accelerate = it)) }
@@ -253,9 +254,9 @@ fun SettingsScreen(state: AppState, actions: Actions) {
                     supportingText = {
                         Text(
                             if (proxyValid) {
-                                "留空=直连；仅支持 HTTP/SOCKS5 代理"
+                                "留空=本地反代直连；HTTP 走 CONNECT 隧道，socks5:// 走域名转发（可带 user:pass）"
                             } else {
-                                "代理地址需以 http://、https:// 或 socks5:// 开头"
+                                "代理地址需以 http://、https://、socks5:// 或 socks5h:// 开头"
                             },
                         )
                     },

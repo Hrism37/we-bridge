@@ -77,7 +77,7 @@ class SteamSession(
         disconnect()
 
         val cfg = SteamConfiguration.create { b ->
-            b.withConnectionTimeout(15_000L)
+            b.withConnectionTimeout(25_000L)
             b.withHttpClient(http)
             b.withProtocolTypes(ProtocolTypes.TCP)
             b.withConnectionFactory(SteamNet.connectionFactory())
@@ -101,7 +101,7 @@ class SteamSession(
         }
 
         c.connect()
-        val ok = withTimeoutOrNull(20_000L) { conn.await() } ?: false
+        val ok = withTimeoutOrNull(35_000L) { conn.await() } ?: false
         if (!ok) {
             disconnect()
             throw SteamException("连接 Steam 服务器超时")

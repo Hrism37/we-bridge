@@ -12,22 +12,27 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
+import java.net.URLDecoder
 import java.util.EnumSet
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * 应用内网络加速层（等价于 Steam++/Watt Toolkit 的 hosts 重写 + 反代，但不需要系统权限）。
+ * 应用内网络加速层（移植 Watt Toolkit / Steam++ 的「本地反代」模型，不需要系统权限）。
  *
- * - DoH（alidns / doh.pub）解析 Steam 相关域名，优选 IP 后供 OkHttp 与 JavaSteam TCP 使用；
- * - 支持用户自填本地代理：OkHttp 支持 http/socks5，JavaSteam 裸 TCP 只支持 socks5
- *   （HTTP 代理无法承载裸 TCP，连接层会忽略并回退直连）；
- * - 任何解析/代理失败都回退：DoH -> 系统 DNS，代理解析失败 -> 直连，绝不向调用方抛异常。
+ * 原版改 hosts 把加速域名指到 127.0.0.1 再起本机反代；Android 免 root 改不了 hosts，这里等价实现为：
+ * - 在本机回环起 SOCKS5 反代（[LocalProxyServer]），只接管本 App 的流量；
+ * - OkHttp 与 JavaSteam 的连接都走 127.0.0.1:端口：本 App 的「hosts 指向本地」；
+ * - 本地反代按域名表把 Steam 域名交给 DoH（wire POST + UDP 兜底 + 系统 DNS）拿到候选 IP 后逐个直连，
+ *   非 Steam 域名或不映射时纯字节透传到系统解析；
+ * - 用户填了上游代理时，本地反代把连接交给上游：HTTP 走 CONNECT 隧道（裸 TCP 也能过 HTTP 代理了），
+ *   SOCKS5 走域名转发，由上游解析，避免本地 DNS 污染；
+ * - 任何失败都有兜底：本地反代起不来时退回旧的 DoH + 直连/代理路径。
  *
  * 线程模型：
- * - configure() 只做内存更新与代理字符串解析，不做任何网络 I/O，可在主线程调用；
+ * - configure() 只做内存更新与代理字符串解析，不做网络 I/O（本地监听用 start() 惰性起）；
  * - okHttpClient() / connectionFactory() 在配置变化后重建缓存实例；
- * - 所有网络 I/O（DoH、TCP 连接）都发生在 OkHttp 线程池或 JavaSteam 连接调用线程里。
+ * - 网络 I/O 在 OkHttp 线程池、JavaSteam 连接线程或本地反代线程里。
  */
 object SteamNet {
 
@@ -58,7 +63,7 @@ object SteamNet {
     private var proxyText: String = ""
 
     @Volatile
-    private var proxy: Proxy? = null
+    private var upstream: UpstreamProxy? = null
 
     @Volatile
     private var cachedClient: OkHttpClient? = null
@@ -68,6 +73,9 @@ object SteamNet {
 
     @Volatile
     private var cachedDohHttp: OkHttpClient? = null
+
+    @Volatile
+    private var localProxy: LocalProxyServer? = null
 
     private val doh = DohResolver { dohHttp() }
 
@@ -81,15 +89,15 @@ object SteamNet {
         if (accelEnabled == accelerate && proxyText == text) return
         accelEnabled = accelerate
         proxyText = text
-        proxy = parseProxy(text)
+        upstream = parseProxy(text)
         cachedClient = null
         cachedFactory = null
         cachedDohHttp = null
-        Log.i(TAG, "configure accelerate=$accelerate proxy=${describeProxy(proxy)}")
+        Log.i(TAG, "configure accelerate=$accelerate proxy=${describeProxy(upstream)}")
     }
 
     /**
-     * 返回带 DoH/代理的共享 OkHttpClient；线程安全，配置变化后返回新实例。
+     * 返回带本地反代/DoH/代理的共享 OkHttpClient；线程安全，配置变化后返回新实例。
      */
     @Synchronized
     fun okHttpClient(): OkHttpClient {
@@ -98,9 +106,14 @@ object SteamNet {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
-        proxy?.let { builder.proxy(it) }
-        if (accelEnabled) {
-            builder.dns(SteamDns(doh))
+        val local = ensureLocalProxy()
+        if (local != null) {
+            builder.proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", local.port)))
+        } else {
+            upstream?.let { builder.proxy(toJavaProxy(it)) }
+            if (accelEnabled) {
+                builder.dns(SteamDns(doh))
+            }
         }
         val client = builder.build()
         cachedClient = client
@@ -109,14 +122,43 @@ object SteamNet {
 
     /**
      * 供 SteamConfiguration.withConnectionFactory 使用。
-     * 返回的工厂总是非空：无加速且无 SOCKS5 代理时委托默认工厂（等价直连 TCP）。
+     * 返回的工厂总是非空：无加速且无代理时委托默认工厂（等价直连 TCP）。
      */
     @Synchronized
     fun connectionFactory(): IConnectionFactory {
         cachedFactory?.let { return it }
-        val factory = SteamConnectionFactory(accelEnabled, proxy)
+        val local = ensureLocalProxy()
+        val factory = if (local != null) {
+            LocalSocksConnectionFactory(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", local.port)))
+        } else {
+            SteamConnectionFactory(accelEnabled, upstream)
+        }
         cachedFactory = factory
         return factory
+    }
+
+    /** 本地反代端口；未启动时为 0（仅用于界面显示/日志）。 */
+    @Synchronized
+    fun localProxyPort(): Int = localProxy?.port ?: 0
+
+    /** 惰性启动本地反代；不满足条件或启动失败返回 null（调用方回退旧路径）。 */
+    @Synchronized
+    private fun ensureLocalProxy(): LocalProxyServer? {
+        if (!accelEnabled && upstream == null) return null
+        localProxy?.let { if (it.port > 0) return it }
+        val server = LocalProxyServer(
+            accelerate = { accelEnabled },
+            upstream = { upstream },
+            resolveSteamHost = { host -> resolveHost(host) },
+        )
+        return try {
+            server.start()
+            localProxy = server
+            server
+        } catch (t: Throwable) {
+            Log.w(TAG, "local proxy start failed: ${t.message}")
+            null
+        }
     }
 
     // ---- DoH 内部客户端 ----
@@ -131,22 +173,32 @@ object SteamNet {
                 .callTimeout(4, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
             // DoH 主机本身用系统默认 Dns（不安装 SteamDns），避免递归
-            proxy?.let { builder.proxy(it) }
+            upstream?.let { builder.proxy(toJavaProxy(it)) }
             val client = builder.build()
             cachedDohHttp = client
             return client
         }
     }
 
-    /** 仅用于加速域名的 DoH 查询；非 Steam 域名或失败时返回空列表。 */
+    /**
+     * 解析 Steam 域名：DoH（wire + JSON）→ 固定 UDP DNS（119.29.29.29 等）→ 空。
+     * 不在这里回退系统 DNS，由调用方（本地反代 / OkHttp SteamDns）决定。
+     */
     internal fun resolveHost(hostname: String): List<InetAddress> {
         if (!isSteamHost(hostname)) return emptyList()
-        return try {
-            doh.resolve(hostname)
+        try {
+            val ips = doh.resolve(hostname)
+            if (ips.isNotEmpty()) return ips
         } catch (t: Throwable) {
             Log.w(TAG, "doh resolve failed for $hostname: ${t.message}")
-            emptyList()
         }
+        try {
+            val udp = doh.resolveUdp(hostname)
+            if (udp.isNotEmpty()) return udp
+        } catch (t: Throwable) {
+            Log.w(TAG, "udp resolve failed for $hostname: ${t.message}")
+        }
+        return emptyList()
     }
 
     internal fun isSteamHost(hostname: String): Boolean {
@@ -161,11 +213,7 @@ object SteamNet {
     private class SteamDns(private val resolver: DohResolver) : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             if (!SteamNet.isSteamHost(hostname)) return Dns.SYSTEM.lookup(hostname)
-            val ips = try {
-                resolver.resolve(hostname)
-            } catch (t: Throwable) {
-                emptyList()
-            }
+            val ips = SteamNet.resolveHost(hostname)
             if (ips.isNotEmpty()) return ips
             return Dns.SYSTEM.lookup(hostname)
         }
@@ -173,16 +221,35 @@ object SteamNet {
 
     // ---- JavaSteam 连接工厂 ----
 
+    /** 本地反代可用时：JavaSteam 裸 TCP 统一走 127.0.0.1 SOCKS5（等价 hosts 指向本地反代）。 */
+    private class LocalSocksConnectionFactory(private val socks: Proxy) : IConnectionFactory {
+        override fun createConnection(
+            configuration: SteamConfiguration,
+            protocolTypes: EnumSet<ProtocolTypes>,
+        ): Connection? {
+            if (!protocolTypes.contains(ProtocolTypes.TCP) ||
+                protocolTypes.contains(ProtocolTypes.WEB_SOCKET)
+            ) {
+                return IConnectionFactory.DEFAULT.createConnection(configuration, protocolTypes)
+            }
+            val tcp = ProxyTcpConnection(false, socks)
+            return EnvelopeEncryptedConnection(tcp, configuration.universe)
+        }
+    }
+
+    /** 旧路径：无本地反代（启动失败）时用 DoH + 直连 / 仅 SOCKS5 代理。 */
     private class SteamConnectionFactory(
         private val accelerate: Boolean,
-        private val px: Proxy?,
+        private val px: UpstreamProxy?,
     ) : IConnectionFactory {
 
         override fun createConnection(
             configuration: SteamConfiguration,
             protocolTypes: EnumSet<ProtocolTypes>,
         ): Connection? {
-            val socks = if (px != null && px.type() == Proxy.Type.SOCKS) px else null
+            val socks = if (px != null && px.type == UpstreamProxy.Type.SOCKS5) {
+                Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(px.host, px.port))
+            } else null
             if (!protocolTypes.contains(ProtocolTypes.TCP) ||
                 protocolTypes.contains(ProtocolTypes.WEB_SOCKET) ||
                 (!accelerate && socks == null)
@@ -197,10 +264,10 @@ object SteamNet {
     // ---- 代理解析 ----
 
     /**
-     * 解析 `http://host:port`、`socks5://host:port`、`host:port`（按 http）等格式。
+     * 解析 `http://[user:pass@]host:port`、`socks5://[user:pass@]host:port`、`host:port`（按 http）等格式。
      * 解析失败返回 null（忽略代理并回退直连），绝不抛异常。
      */
-    private fun parseProxy(raw: String): Proxy? {
+    private fun parseProxy(raw: String): UpstreamProxy? {
         if (raw.isBlank()) return null
         val text = raw.trim()
         val withScheme = if (text.contains("://")) text else "http://$text"
@@ -215,20 +282,35 @@ object SteamNet {
                 return null
             }
             val type = when (scheme) {
-                "socks", "socks4", "socks4a", "socks5", "socks5h" -> Proxy.Type.SOCKS
-                "http", "https" -> Proxy.Type.HTTP
+                "socks", "socks4", "socks4a", "socks5", "socks5h" -> UpstreamProxy.Type.SOCKS5
+                "http", "https" -> UpstreamProxy.Type.HTTP
                 else -> {
                     Log.w(TAG, "proxy ignored (unsupported scheme $scheme)")
                     return null
                 }
             }
-            Proxy(type, InetSocketAddress.createUnresolved(host, port))
+            val userInfo = uri.rawUserInfo
+            val parts = if (userInfo != null) userInfo.split(":", limit = 2) else emptyList()
+            val username = parts.getOrNull(0)?.takeIf { it.isNotEmpty() }?.let { decode(it) }
+            val password = parts.getOrNull(1)?.let { decode(it) }
+            UpstreamProxy(type, host, port, username, password)
         } catch (t: Throwable) {
             Log.w(TAG, "proxy ignored (parse error): ${t.message}")
             null
         }
     }
 
-    private fun describeProxy(px: Proxy?): String =
-        if (px == null) "direct" else "${px.type()} ${px.address()}"
+    private fun decode(s: String): String = try {
+        URLDecoder.decode(s, "UTF-8")
+    } catch (t: Throwable) {
+        s
+    }
+
+    private fun toJavaProxy(px: UpstreamProxy): Proxy {
+        val type = if (px.type == UpstreamProxy.Type.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP
+        return Proxy(type, InetSocketAddress.createUnresolved(px.host, px.port))
+    }
+
+    private fun describeProxy(px: UpstreamProxy?): String =
+        if (px == null) "direct" else "${px.type} ${px.host}:${px.port}${if (px.username != null) " (auth)" else ""}"
 }
