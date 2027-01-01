@@ -178,7 +178,7 @@ fun AppRoot(state: AppState, actions: Actions) {
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "WE-Bridge 会把下载缓存放在 /sdcard/DSH/WEBridge，把打包好的壁纸导出到「下载/DSH-Go/WE-Bridge/export」。请在系统设置里允许 WE-Bridge「所有文件访问」，然后回到这里。",
+                            text = "WE-Bridge 会把壁纸下载到 /sdcard/DSH/WEBridge，并导出到「下载/DSH-Go/WE-Bridge/export」。请在系统设置里允许 WE-Bridge「所有文件访问」，然后回到这里。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

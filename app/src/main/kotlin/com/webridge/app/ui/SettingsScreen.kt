@@ -417,32 +417,11 @@ fun SettingsScreen(state: AppState, actions: Actions) {
                 ) { actions.saveSettings(state.settings.copy(keepAlive = it)) }
             }
 
-            // ------------------------------------------------------------ 自动化
-            Spacer(Modifier.height(16.dp))
-            SectionTitle("自动化")
-            BridgeCard {
-                ToggleRow(
-                    title = "打包完自动导入",
-                    detail = "调起 Wallpaper Engine 的导入界面",
-                    checked = s.autoImport,
-                    enabled = enabled,
-                ) { actions.saveSettings(state.settings.copy(autoImport = it)) }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                ToggleRow(
-                    title = "保留原始文件",
-                    detail = "关闭后下载完就删，只留 MPKG",
-                    checked = s.keepSource,
-                    enabled = enabled,
-                ) { actions.saveSettings(state.settings.copy(keepSource = it)) }
-            }
-
             // ------------------------------------------------------------ 存储
             Spacer(Modifier.height(16.dp))
             SectionTitle("存储")
             BridgeCard {
-                KeyValue("输出目录", "DSH/WEBridge")
+                KeyValue("输出目录", "/sdcard/DSH/WEBridge")
                 KeyValue("临时缓存", bytes(state.cacheBytes))
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -472,7 +451,6 @@ fun SettingsScreen(state: AppState, actions: Actions) {
             SectionTitle("关于")
             BridgeCard {
                 KeyValue("版本", "0.1.0")
-                KeyValue("WE 客户端", if (state.we == WeState.INSTALLED) "已安装" else "未检测到")
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "只处理你自己库里的作品，不提供公开下载源。",

@@ -29,6 +29,11 @@ object Packager {
         }
     }
 
+    /** 取目录里最大的视频文件（视频壁纸的正片）。 */
+    fun videoOf(dir: File): File? = dir.listFiles()
+        ?.filter { it.isFile && VIDEO_EXT.any { ext -> it.name.lowercase().endsWith(ext) } }
+        ?.maxByOrNull { it.length() }
+
     fun projectName(dir: File): String {
         val p = File(dir, "project.json")
         if (!p.isFile) return dir.name

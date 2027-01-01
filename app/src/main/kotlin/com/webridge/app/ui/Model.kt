@@ -82,6 +82,7 @@ interface Actions {
     fun cancel(id: Long)
     fun repackage(id: Long)
     fun importToWe(id: Long)
+    fun play(id: Long)
     fun delete(id: Long)
     fun export(id: Long)
     fun login(user: String, token: String)

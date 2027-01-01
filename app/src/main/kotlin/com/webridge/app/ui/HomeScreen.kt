@@ -121,29 +121,6 @@ fun HomeScreen(state: AppState, actions: Actions) {
             }
         }
 
-        if (state.we == WeState.MISSING) {
-            Spacer(Modifier.height(12.dp))
-            BridgeCard {
-                Text("没装 Wallpaper Engine", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "装好后才能把壁纸导进去",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = { actions.refresh() },
-                    enabled = !state.busy,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
-                ) { Text("重新检测") }
-            }
-        }
-
         Spacer(Modifier.height(18.dp))
         SectionTitle("概览")
         BridgeCard {

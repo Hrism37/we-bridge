@@ -190,14 +190,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
                 onLog = { KeepAliveService.update(app, it) },
             )
 
-            // ---- 打包
-            patch(id) { it.copy(stage = Stage.PACKAGING, progress = 0f) }
+            // ---- 下载完直接就绪：不打包、不依赖官方安卓 WE 客户端。
+            // 视频壁纸可直接全屏播放原始 mp4/webm；场景壁纸先保留原文件，渲染随后再做。
             val kind = withContext(Dispatchers.IO) { Packager.detectKind(dir) }
             if (kind == Kind.OTHER) throw Packager.UnsupportedException("这个类型的壁纸暂时不支持")
-            patch(id) { it.copy(kind = kind) }
-
-            val result = withContext(Dispatchers.IO) {
-                Packager.build(id, dir, kind) { line -> KeepAliveService.update(app, line) }
+            if (kind == Kind.VIDEO && Packager.videoOf(dir) == null) {
+                throw Packager.UnsupportedException("没找到视频文件")
             }
 
             patch(id) {
@@ -205,19 +203,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
                     stage = Stage.READY,
                     kind = kind,
                     dir = dir,
-                    mpkg = result.file,
+                    mpkg = null,
                     progress = 1f,
                     speed = 0L,
                     etaSeconds = -1,
                 )
             }
-
-            if (!_state.value.settings.keepSource) {
-                withContext(Dispatchers.IO) { dir.deleteRecursively() }
-                patch(id) { it.copy(dir = null) }
-            }
-
-            if (_state.value.settings.autoImport) importToWe(id)
         } catch (c: CancellationException) {
             patch(id) { it.copy(stage = Stage.IDLE, speed = 0L) }
         } catch (t: Throwable) {
@@ -284,6 +275,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
         }
     }
 
+    override fun play(id: Long) {
+        val wp = _state.value.wallpapers.firstOrNull { it.id == id } ?: return
+        if (wp.kind != Kind.VIDEO) {
+            toast("场景壁纸暂不支持在 App 内渲染，先导出文件")
+            return
+        }
+        val dir = wp.dir ?: Paths.sourceDir(id).takeIf { it.isDirectory }
+        val video = dir?.let { Packager.videoOf(it) }
+        if (video == null) {
+            toast("视频文件已经不在了")
+            return
+        }
+        val intent = Intent(getApplication(), PlayerActivity::class.java)
+            .putExtra(PlayerActivity.EXTRA_PATH, video.absolutePath)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { getApplication<Application>().startActivity(intent) }
+            .onFailure { toast("打开播放器失败：${it.message ?: "未知"}") }
+    }
+
     override fun delete(id: Long) {
         cancel(id)
         viewModelScope.launch {
@@ -299,8 +309,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
 
     override fun export(id: Long) {
         val wp = _state.value.wallpapers.firstOrNull { it.id == id } ?: return
-        val mpkg = wp.mpkg ?: Paths.mpkgFile(id).takeIf { it.isFile } ?: run {
-            toast("还没有打包文件")
+        val dir = wp.dir ?: Paths.sourceDir(id).takeIf { it.isDirectory } ?: run {
+            toast("源文件已经不在了")
             return
         }
         viewModelScope.launch {
@@ -309,9 +319,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
                 val dest = Paths.exportDir(id)
                 withContext(Dispatchers.IO) {
                     dest.deleteRecursively()
-                    Mpkg.extract(mpkg, dest)
+                    dir.copyRecursively(dest, overwrite = true)
                     val media = dest.walkTopDown()
-                        .filter { it.isFile && it.extension.lowercase() in setOf("mp4", "webm", "gif") }
+                        .filter { it.isFile && it.extension.lowercase() in setOf("mp4", "webm", "mkv", "mov", "avi", "gif") }
                         .map { it.absolutePath }
                         .toList()
                     if (media.isNotEmpty()) {

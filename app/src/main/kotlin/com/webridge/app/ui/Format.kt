@@ -40,6 +40,6 @@ fun stageLabel(w: Wallpaper): String = when (w.stage) {
     Stage.QUEUED -> "排队中"
     Stage.DOWNLOADING -> if (w.bytesTotal > 0) "${bytes(w.bytesDone)} / ${bytes(w.bytesTotal)}" else "下载中"
     Stage.PACKAGING -> "打包中"
-    Stage.READY -> if (w.imported) "已导入" else "就绪"
+    Stage.READY -> "就绪"
     Stage.FAILED -> w.error ?: "失败"
 }

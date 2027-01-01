@@ -192,11 +192,13 @@ private fun WallpaperRow(w: Wallpaper, actions: Actions, enabled: Boolean) {
                 }
 
                 Stage.READY -> {
-                    PrimaryAction(
-                        text = if (w.imported) "再次导入" else "导入 WE",
-                        icon = Icons.Outlined.PlayArrow,
-                        enabled = enabled,
-                    ) { actions.importToWe(w.id) }
+                    if (w.kind == Kind.VIDEO) {
+                        PrimaryAction(
+                            text = "播放",
+                            icon = Icons.Outlined.PlayArrow,
+                            enabled = enabled,
+                        ) { actions.play(w.id) }
+                    }
                     TextButton(onClick = { actions.export(w.id) }, enabled = enabled) {
                         Icon(Icons.Outlined.IosShare, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
