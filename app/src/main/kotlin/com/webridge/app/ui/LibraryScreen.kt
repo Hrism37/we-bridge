@@ -111,6 +111,7 @@ private fun WallpaperRow(w: Wallpaper, actions: Actions, enabled: Boolean) {
                         append(kindLabel(w.kind))
                         if (w.bytesTotal > 0) append(" · ").append(bytes(w.bytesTotal))
                         if (w.stage == Stage.READY) append(" · ").append(stageLabel(w))
+                        if (w.stage == Stage.READY && w.kind == Kind.SCENE) append(" · 暂不支持在 App 内渲染")
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

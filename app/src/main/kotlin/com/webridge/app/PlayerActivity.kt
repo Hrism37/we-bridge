@@ -23,6 +23,9 @@ import java.io.File
  */
 class PlayerActivity : ComponentActivity() {
 
+    private var videoView: VideoView? = null
+    private var prepared = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val path = intent.getStringExtra(EXTRA_PATH)
@@ -66,9 +69,11 @@ class PlayerActivity : ComponentActivity() {
             ).apply { setMargins(20, 28, 28, 20) },
         )
         setContentView(root)
+        videoView = video
 
         video.setOnPreparedListener { mp ->
             mp.isLooping = true
+            prepared = true
             video.start()
         }
         video.setOnErrorListener { _, _, _ ->
@@ -81,8 +86,12 @@ class PlayerActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         // 离开就停，避免后台继续解码耗电。
-        (findViewById<ViewGroup>(android.R.id.content)?.getChildAt(0) as? FrameLayout)
-            ?.getChildAt(0)?.let { (it as? VideoView)?.pause() }
+        videoView?.pause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (prepared) videoView?.start()
     }
 
     companion object {
