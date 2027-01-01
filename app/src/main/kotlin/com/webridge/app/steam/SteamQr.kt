@@ -8,7 +8,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.IOException
 
-/** Steam 官方扫码登录（IAuthenticationService/BeginAuthSessionViaQR + CheckAuthSessionStatus）。 */
+/** Steam 官方扫码登录（IAuthenticationService/BeginAuthSessionViaQR + PollAuthSessionStatus）。 */
 object SteamQr {
 
     private const val BASE = "https://api.steampowered.com/IAuthenticationService"
@@ -68,7 +68,7 @@ object SteamQr {
             .add("client_id", session.clientId)
             .add("request_id", session.requestId)
             .build()
-        val r = post("CheckAuthSessionStatus", form)
+        val r = post("PollAuthSessionStatus", form)
         val token = r.optString("refresh_token")
         val account = r.optString("account_name")
         if (token.isBlank() || account.isBlank()) return@withContext null
