@@ -8,7 +8,8 @@
 - **Steam 扫码登录**：设置页点“扫码登录”，用 Steam 手机 App 扫码确认即可，无需手动填 token
 - **打包**成 Wallpaper Engine 安卓端认的 MPKG
 - **一键导入**：直接调起 Wallpaper Engine 的导入界面
-- **导出**：把 MPKG 解回文件夹，视频/贴图都是普通文件
+- **导出**：把 MPKG 解回文件夹，视频/贴图都是普通文件；媒体文件会自动通知相册/下载
+- **首次启动引导**：申请「所有文件访问」权限，没有权限无法下载和导出
 
 ## 为什么不直接装 PC 版
 
@@ -19,15 +20,18 @@ Wallpaper Engine 手机端不给下载工坊，只能靠电脑无线传输。在
 
 ## 目录
 
-产物默认落在 `/sdcard/DSH/WEBridge/`
+下载与打包落在 `/sdcard/DSH/WEBridge/`，导出落在 `/sdcard/Download/DSH-Go/WE-Bridge/export/`（相册和文件管理器都看得到）
 
 ```
-WEBridge/
+/sdcard/DSH/WEBridge/
   source/   工坊原始文件
   mpkg/     打好的包
-  export/   解包导出
-  inbox/    已交给 WE 的副本
+/sdcard/Download/DSH-Go/WE-Bridge/export/
+  <工坊 id>/ 解包后的作品（视频/贴图/配置）
 ```
+
+> 首次启动会要求「所有文件访问」权限（Android 11+）。系统设置里找不到入口时，
+> 打开 设置 → 应用 → WE-Bridge → 权限 → 所有文件访问。
 
 ## 构建
 

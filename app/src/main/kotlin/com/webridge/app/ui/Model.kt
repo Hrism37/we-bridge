@@ -56,6 +56,7 @@ data class AppState(
     val wallpapers: List<Wallpaper> = emptyList(),
     val steam: SteamState = SteamState.Offline,
     val qr: QrLoginState = QrLoginState.Idle,
+    val storageReady: Boolean = true,
     val we: WeState = WeState.UNKNOWN,
     val busy: Boolean = false,
     val toast: String? = null,
@@ -92,4 +93,6 @@ interface Actions {
     fun clearToast()
     fun refresh()
     fun requestShizukuPermission()
+    fun openStorageSettings()
+    fun refreshStorage()
 }

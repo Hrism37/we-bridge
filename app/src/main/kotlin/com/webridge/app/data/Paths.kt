@@ -10,7 +10,7 @@ import java.io.File
  *   /sdcard/DSH/WEBridge/            用户可见的产出
  *     source/<id>/                   工坊原始文件
  *     mpkg/<id>.mpkg                 打包结果
- *     export/<id>/                   解包导出
+ *   /sdcard/Download/DSH-Go/WE-Bridge/export/<id>/  解包导出（相册/下载可见）
  *   cacheDir/work/                   临时件，可随时清空
  */
 object Paths {
@@ -34,7 +34,7 @@ object Paths {
         }
         source = File(root, "source")
         mpkg = File(root, "mpkg")
-        export = File(root, "export")
+        export = File(Environment.getExternalStorageDirectory(), "Download/DSH-Go/WE-Bridge/export")
         work = File(context.cacheDir, "work")
         listOf(root, source, mpkg, export, work).forEach { it.mkdirs() }
     }

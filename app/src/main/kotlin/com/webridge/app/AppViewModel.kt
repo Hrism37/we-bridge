@@ -1,6 +1,12 @@
 package com.webridge.app
 
 import android.app.Application
+import android.content.Intent
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.webridge.app.data.ImportBridge
@@ -64,6 +70,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
             it.copy(
                 we = if (ImportBridge.isInstalled(app)) WeState.INSTALLED else WeState.MISSING,
                 cacheBytes = Paths.cacheBytes(),
+                storageReady = storageAllowed(),
             )
         }
         viewModelScope.launch {
@@ -298,12 +305,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
         }
         viewModelScope.launch {
             try {
+                val app = getApplication<Application>()
                 val dest = Paths.exportDir(id)
                 withContext(Dispatchers.IO) {
                     dest.deleteRecursively()
                     Mpkg.extract(mpkg, dest)
+                    val media = dest.walkTopDown()
+                        .filter { it.isFile && it.extension.lowercase() in setOf("mp4", "webm", "gif") }
+                        .map { it.absolutePath }
+                        .toList()
+                    if (media.isNotEmpty()) {
+                        MediaScannerConnection.scanFile(app, media.toTypedArray(), null, null)
+                    }
                 }
-                toast("已导出到 ${dest.absolutePath}")
+                toast("已导出到 ${dest.absolutePath}，视频可在相册/下载中查看")
             } catch (t: Throwable) {
                 toast("导出失败：${t.message ?: "未知"}")
             }
@@ -398,6 +413,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
             _state.update { it.copy(steam = SteamState.Offline) }
             runCatching { ensureSteam() }
         }
+    }
+
+    // ------------------------------------------------------------ 文件访问权限
+
+    private fun storageAllowed(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || runCatching {
+            Environment.isExternalStorageManager()
+        }.getOrDefault(false)
+
+    override fun openStorageSettings() {
+        val app = getApplication<Application>()
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${app.packageName}"))
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.packageName}"))
+        }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { app.startActivity(intent) }.onFailure {
+            toast("打开设置失败，请手动在系统设置里允许「所有文件访问」")
+        }
+    }
+
+    override fun refreshStorage() {
+        val ready = storageAllowed()
+        if (ready) runCatching { Paths.init(getApplication()) }
+        _state.update { it.copy(storageReady = ready, cacheBytes = Paths.cacheBytes()) }
     }
 
     // ------------------------------------------------------------ 杂项
