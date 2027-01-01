@@ -1,5 +1,6 @@
 package com.webridge.app.steam
 
+import android.util.Log
 import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.steam.cdn.Client
 import `in`.dragonbra.javasteam.steam.cdn.DepotChunk
@@ -37,6 +38,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.EnumSet
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -52,6 +54,7 @@ class SteamSession(
     private val http: OkHttpClient get() = SteamNet.okHttpClient()
 
     companion object {
+        private const val TAG = "SteamSession"
         const val APP_ID = 431960
         const val DEPOT_ID = 431960
         const val BRANCH = "public"
@@ -79,35 +82,55 @@ class SteamSession(
         val cfg = SteamConfiguration.create { b ->
             b.withConnectionTimeout(25_000L)
             b.withHttpClient(http)
-            b.withProtocolTypes(ProtocolTypes.TCP)
+            b.withProtocolTypes(EnumSet.of(ProtocolTypes.TCP, ProtocolTypes.WEB_SOCKET))
             b.withConnectionFactory(SteamNet.connectionFactory())
         }
-        val c = SteamClient(cfg)
-        val cm = CallbackManager(c)
-        val conn = CompletableDeferred<Boolean>()
-        val logged = CompletableDeferred<LoggedOnCallback>()
-        connected = conn
-        logonResult = logged
+        val attempts = 3
+        for (attempt in 1..attempts) {
+            val c = SteamClient(cfg)
+            val cm = CallbackManager(c)
+            val conn = CompletableDeferred<Boolean>()
+            val logged = CompletableDeferred<LoggedOnCallback>()
+            connected = conn
+            logonResult = logged
 
-        cm.subscribe(ConnectedCallback::class.java) { conn.complete(true) }
-        cm.subscribe(DisconnectedCallback::class.java) { _ -> conn.complete(false) }
-        cm.subscribe(LoggedOnCallback::class.java) { cb -> logged.complete(cb) }
+            cm.subscribe(ConnectedCallback::class.java) { conn.complete(true) }
+            cm.subscribe(DisconnectedCallback::class.java) { _ -> conn.complete(false) }
+            cm.subscribe(LoggedOnCallback::class.java) { cb -> logged.complete(cb) }
 
-        pump = scope.launch {
-            while (isActive) {
-                runCatching { cm.runWaitCallbacks(1000L) }
-                delay(40)
+            val attemptPump = scope.launch {
+                while (isActive) {
+                    runCatching { cm.runWaitCallbacks(1000L) }
+                    delay(40)
+                }
             }
-        }
+            pump = attemptPump
 
-        c.connect()
-        val ok = withTimeoutOrNull(35_000L) { conn.await() } ?: false
-        if (!ok) {
-            disconnect()
-            throw SteamException("连接 Steam 服务器超时")
+            var connectError: Throwable? = null
+            try {
+                c.connect()
+            } catch (t: Throwable) {
+                connectError = t
+                Log.w(TAG, "Steam connect attempt $attempt threw: ${t.message}")
+            }
+            val ok = if (connectError == null) {
+                withTimeoutOrNull(12_000L) { conn.await() } ?: false
+            } else {
+                false
+            }
+            if (ok) {
+                client = c
+                Log.i(TAG, "Steam connected on attempt $attempt")
+                return c
+            }
+            attemptPump.cancel()
+            runCatching { c.disconnect() }
+            if (pump === attemptPump) pump = null
+            Log.w(TAG, "Steam connect attempt $attempt/$attempts failed")
         }
-        client = c
-        return c
+        connected = null
+        logonResult = null
+        throw SteamException("连接 Steam 服务器超时")
     }
 
     suspend fun logOnAnonymous(): String = withContext(Dispatchers.IO) {

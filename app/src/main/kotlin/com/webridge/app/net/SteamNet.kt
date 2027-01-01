@@ -227,9 +227,11 @@ object SteamNet {
             configuration: SteamConfiguration,
             protocolTypes: EnumSet<ProtocolTypes>,
         ): Connection? {
-            if (!protocolTypes.contains(ProtocolTypes.TCP) ||
-                protocolTypes.contains(ProtocolTypes.WEB_SOCKET)
-            ) {
+            if (protocolTypes.contains(ProtocolTypes.WEB_SOCKET)) {
+                // Steam 的 CM 目录现在只返回 websockets 节点；必须走这里，默认工厂会用 Ktor 绕过本 App 的代理/DoH。
+                return SteamWebSocketConnection(SteamNet.okHttpClient(), 10_000)
+            }
+            if (!protocolTypes.contains(ProtocolTypes.TCP)) {
                 return IConnectionFactory.DEFAULT.createConnection(configuration, protocolTypes)
             }
             val tcp = ProxyTcpConnection(false, socks)
@@ -247,13 +249,13 @@ object SteamNet {
             configuration: SteamConfiguration,
             protocolTypes: EnumSet<ProtocolTypes>,
         ): Connection? {
+            if (protocolTypes.contains(ProtocolTypes.WEB_SOCKET)) {
+                return SteamWebSocketConnection(SteamNet.okHttpClient(), 10_000)
+            }
             val socks = if (px != null && px.type == UpstreamProxy.Type.SOCKS5) {
                 Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(px.host, px.port))
             } else null
-            if (!protocolTypes.contains(ProtocolTypes.TCP) ||
-                protocolTypes.contains(ProtocolTypes.WEB_SOCKET) ||
-                (!accelerate && socks == null)
-            ) {
+            if (!protocolTypes.contains(ProtocolTypes.TCP) || (!accelerate && socks == null)) {
                 return IConnectionFactory.DEFAULT.createConnection(configuration, protocolTypes)
             }
             val tcp = ProxyTcpConnection(accelerate, socks)
