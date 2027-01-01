@@ -11,6 +11,7 @@ import `in`.dragonbra.javasteam.steam.handlers.steamcontent.SteamContent
 import `in`.dragonbra.javasteam.steam.handlers.steamuser.LogOnDetails
 import `in`.dragonbra.javasteam.steam.handlers.steamuser.SteamUser
 import `in`.dragonbra.javasteam.steam.handlers.steamuser.callback.LoggedOnCallback
+import `in`.dragonbra.javasteam.steam.steamclient.AsyncJobFailedException
 import `in`.dragonbra.javasteam.steam.steamclient.SteamClient
 import `in`.dragonbra.javasteam.steam.steamclient.callbackmgr.CallbackManager
 import `in`.dragonbra.javasteam.steam.steamclient.callbackmgr.CallbackMsg
@@ -39,7 +40,10 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.EnumSet
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -68,10 +72,12 @@ class SteamSession(
     @Volatile private var pump: Job? = null
     @Volatile private var logonResult: CompletableDeferred<LoggedOnCallback>? = null
     @Volatile private var connected: CompletableDeferred<Boolean>? = null
+    @Volatile private var loggedIn = false
 
-    val isReady: Boolean get() = client?.isConnected == true && keyCache.isNotEmpty()
+    /** 连接已登录且可用；不能拿 keyCache 是否非空来判断登录状态。 */
+    val isReady: Boolean get() = client?.isConnected == true && loggedIn
 
-    private val keyCache = HashMap<Int, ByteArray>()
+    private val keyCache = ConcurrentHashMap<Int, ByteArray>()
 
     // ------------------------------------------------------------ 连接 / 登录
 
@@ -95,8 +101,12 @@ class SteamSession(
             logonResult = logged
 
             cm.subscribe(ConnectedCallback::class.java) { conn.complete(true) }
-            cm.subscribe(DisconnectedCallback::class.java) { _ -> conn.complete(false) }
-            cm.subscribe(LoggedOnCallback::class.java) { cb -> logged.complete(cb) }
+            cm.subscribe(DisconnectedCallback::class.java) { _ ->
+                conn.complete(false)
+                if (client === c) loggedIn = false
+            }
+            // 每次 logOn 都换一个新的 deferred；回调必须完成“当前”等待者。
+            cm.subscribe(LoggedOnCallback::class.java) { cb -> logonResult?.complete(cb) }
 
             val attemptPump = scope.launch {
                 while (isActive) {
@@ -136,20 +146,28 @@ class SteamSession(
     suspend fun logOnAnonymous(): String = withContext(Dispatchers.IO) {
         val c = ensureConnected()
         val user = c.getHandler(SteamUser::class.java) ?: throw SteamException("SteamUser 不可用")
-        val logged = logonResult ?: throw SteamException("回调未就绪")
-        user.logOnAnonymous()
-        val cb = withTimeoutOrNull(30_000L) { logged.await() } ?: throw SteamException("登录超时")
-        if (cb.result != EResult.OK) {
-            throw SteamException("匿名登录失败：${cb.result}", cb.result)
+        val attempt = CompletableDeferred<LoggedOnCallback>()
+        logonResult = attempt
+        try {
+            user.logOnAnonymous()
+            val cb = withTimeoutOrNull(30_000L) { attempt.await() } ?: throw SteamException("登录超时")
+            if (cb.result != EResult.OK) {
+                throw SteamException("匿名登录失败：${cb.result}", cb.result)
+            }
+            steamId = cb.clientSteamID?.convertToUInt64() ?: 0L
+            loggedIn = true
+            "匿名"
+        } catch (t: Throwable) {
+            disconnect()
+            throw t
         }
-        steamId = cb.clientSteamID?.convertToUInt64() ?: 0L
-        "匿名"
     }
 
     suspend fun logOn(username: String, refreshToken: String): String = withContext(Dispatchers.IO) {
         val c = ensureConnected()
         val user = c.getHandler(SteamUser::class.java) ?: throw SteamException("SteamUser 不可用")
-        val logged = logonResult ?: throw SteamException("回调未就绪")
+        val attempt = CompletableDeferred<LoggedOnCallback>()
+        logonResult = attempt
         val details = LogOnDetails().apply {
             this.username = username
             this.accessToken = refreshToken
@@ -157,23 +175,36 @@ class SteamSession(
             this.loginID = ((System.nanoTime() and 0x3FFFFFFF).toInt()).coerceAtLeast(1)
             this.machineName = "WE Bridge"
         }
-        user.logOn(details)
-        val cb = withTimeoutOrNull(40_000L) { logged.await() } ?: throw SteamException("登录超时")
-        if (cb.result != EResult.OK) {
-            throw SteamException("登录失败：${cb.result}", cb.result)
+        try {
+            user.logOn(details)
+            val cb = withTimeoutOrNull(40_000L) { attempt.await() } ?: throw SteamException("登录超时")
+            if (cb.result != EResult.OK) {
+                throw SteamException("登录失败：${cb.result}", cb.result)
+            }
+            steamId = cb.clientSteamID?.convertToUInt64() ?: 0L
+            loggedIn = true
+            username.ifBlank { "已登录" }
+        } catch (t: Throwable) {
+            disconnect()
+            throw t
         }
-        steamId = cb.clientSteamID?.convertToUInt64() ?: 0L
-        username.ifBlank { "已登录" }
     }
 
     var steamId: Long = 0L
         private set
 
     fun disconnect() {
+        loggedIn = false
+        steamId = 0L
+        keyCache.clear()
         runCatching { pump?.cancel() }
         pump = null
         runCatching { client?.disconnect() }
         client = null
+        connected?.cancel()
+        connected = null
+        logonResult?.cancel()
+        logonResult = null
     }
 
     fun close() {
@@ -189,8 +220,18 @@ class SteamSession(
         val apps = c.getHandler(SteamApps::class.java) ?: throw SteamException("SteamApps 不可用")
         val job = apps.getDepotDecryptionKey(depotId, appId)
         job.timeout = 60_000L
-        val cb: DepotKeyCallback = withContext(Dispatchers.IO) {
-            job.toFuture().get(60, TimeUnit.SECONDS)
+        val cb: DepotKeyCallback = try {
+            withContext(Dispatchers.IO) {
+                job.toFuture().get(60, TimeUnit.SECONDS)
+            }
+        } catch (e: ExecutionException) {
+            val cause = e.cause
+            if (cause is AsyncJobFailedException) {
+                throw SteamException("Steam 拒绝了 depot key 请求：请确认当前账号已购买 Wallpaper Engine，并且登录仍然有效")
+            }
+            throw SteamException("取 depot key 失败：${cause?.message ?: e.message}")
+        } catch (e: TimeoutException) {
+            throw SteamException("取 depot key 超时，请检查网络后重试")
         }
         if (cb.result != EResult.OK || cb.depotKey.isEmpty()) {
             throw SteamException(depotKeyHint(cb.result), cb.result)
@@ -248,9 +289,13 @@ class SteamSession(
         onLog("CDN 节点 ${servers.size} 个")
 
         val content = c.getHandler(SteamContent::class.java) ?: throw SteamException("SteamContent 不可用")
-        val requestCode = content
-            .getManifestRequestCode(DEPOT_ID, APP_ID, manifestId, BRANCH, null, scope)
-            .await()
+        val requestCode = try {
+            content
+                .getManifestRequestCode(DEPOT_ID, APP_ID, manifestId, BRANCH, null, scope)
+                .await()
+        } catch (e: AsyncJobFailedException) {
+            throw SteamException("Steam 拒绝了 manifest 授权请求：作品可能已下架，或当前账号没有权限")
+        }
         if (requestCode == 0L) throw SteamException("Steam 未授权这个 manifest（作品可能已下架或需要登录）")
 
         val cdn = Client(c)

@@ -6,7 +6,7 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.provider.Settings as AndroidSettings
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.webridge.app.data.ImportBridge
@@ -190,12 +190,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
                 onLog = { KeepAliveService.update(app, it) },
             )
 
-            // ---- 下载完直接就绪：不打包、不依赖官方安卓 WE 客户端。
-            // 视频壁纸可直接全屏播放原始 mp4/webm；场景壁纸先保留原文件，渲染随后再做。
+            // ---- 打包
+            patch(id) { it.copy(stage = Stage.PACKAGING, progress = 0f) }
             val kind = withContext(Dispatchers.IO) { Packager.detectKind(dir) }
             if (kind == Kind.OTHER) throw Packager.UnsupportedException("这个类型的壁纸暂时不支持")
-            if (kind == Kind.VIDEO && Packager.videoOf(dir) == null) {
-                throw Packager.UnsupportedException("没找到视频文件")
+            patch(id) { it.copy(kind = kind) }
+
+            val result = withContext(Dispatchers.IO) {
+                Packager.build(id, dir, kind) { line -> KeepAliveService.update(app, line) }
             }
 
             patch(id) {
@@ -203,12 +205,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
                     stage = Stage.READY,
                     kind = kind,
                     dir = dir,
-                    mpkg = null,
+                    mpkg = result.file,
                     progress = 1f,
                     speed = 0L,
                     etaSeconds = -1,
                 )
             }
+
+            if (!_state.value.settings.keepSource) {
+                withContext(Dispatchers.IO) { dir.deleteRecursively() }
+                patch(id) { it.copy(dir = null) }
+            }
+
+            if (_state.value.settings.autoImport) importToWe(id)
         } catch (c: CancellationException) {
             patch(id) { it.copy(stage = Stage.IDLE, speed = 0L) }
         } catch (t: Throwable) {
@@ -275,25 +284,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
         }
     }
 
-    override fun play(id: Long) {
-        val wp = _state.value.wallpapers.firstOrNull { it.id == id } ?: return
-        if (wp.kind != Kind.VIDEO) {
-            toast("场景壁纸暂不支持在 App 内渲染，先导出文件")
-            return
-        }
-        val dir = wp.dir ?: Paths.sourceDir(id).takeIf { it.isDirectory }
-        val video = dir?.let { Packager.videoOf(it) }
-        if (video == null) {
-            toast("视频文件已经不在了")
-            return
-        }
-        val intent = Intent(getApplication(), PlayerActivity::class.java)
-            .putExtra(PlayerActivity.EXTRA_PATH, video.absolutePath)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { getApplication<Application>().startActivity(intent) }
-            .onFailure { toast("打开播放器失败：${it.message ?: "未知"}") }
-    }
-
     override fun delete(id: Long) {
         cancel(id)
         viewModelScope.launch {
@@ -309,8 +299,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
 
     override fun export(id: Long) {
         val wp = _state.value.wallpapers.firstOrNull { it.id == id } ?: return
-        val dir = wp.dir ?: Paths.sourceDir(id).takeIf { it.isDirectory } ?: run {
-            toast("源文件已经不在了")
+        val mpkg = wp.mpkg ?: Paths.mpkgFile(id).takeIf { it.isFile } ?: run {
+            toast("还没有打包文件")
             return
         }
         viewModelScope.launch {
@@ -319,9 +309,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
                 val dest = Paths.exportDir(id)
                 withContext(Dispatchers.IO) {
                     dest.deleteRecursively()
-                    dir.copyRecursively(dest, overwrite = true)
+                    Mpkg.extract(mpkg, dest)
                     val media = dest.walkTopDown()
-                        .filter { it.isFile && it.extension.lowercase() in setOf("mp4", "webm", "mkv", "mov", "avi", "gif") }
+                        .filter { it.isFile && it.extension.lowercase() in setOf("mp4", "webm", "gif") }
                         .map { it.absolutePath }
                         .toList()
                     if (media.isNotEmpty()) {
@@ -352,14 +342,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
                     _state.update { it.copy(steam = SteamState.Anonymous) }
                 }
             } catch (t: Throwable) {
-                // 有 token 也失败时退回匿名，至少还能试。
-                runCatching {
-                    steam.logOnAnonymous()
-                    _state.update { it.copy(steam = SteamState.Anonymous) }
-                }.onFailure {
-                    _state.update { s -> s.copy(steam = SteamState.Failed(t.message ?: "连接失败")) }
-                    throw t
-                }
+                _state.update { s -> s.copy(steam = SteamState.Failed(t.message ?: "连接失败")) }
+                throw t
             }
         }
     }
@@ -367,9 +351,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
     override fun login(user: String, token: String) {
         viewModelScope.launch {
             _state.update { it.copy(busy = true, steam = SteamState.Connecting) }
-            steam.disconnect()
             try {
-                val name = steam.logOn(user.trim(), token.trim())
+                // 与启动时的自动连接/自动登录串行，避免匿名回调覆盖刚登录的会话。
+                val name = connectLock.withLock {
+                    steam.disconnect()
+                    steam.logOn(user.trim(), token.trim())
+                }
                 SettingsStore.refreshToken = token.trim()
                 saveSettings(_state.value.settings.copy(steamUser = user.trim()))
                 _state.update { it.copy(steam = SteamState.LoggedIn(name), busy = false) }
@@ -417,7 +404,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
         qrJob = null
         viewModelScope.launch {
             _state.update { it.copy(qr = QrLoginState.Idle) }
-            steam.disconnect()
+            connectLock.withLock { steam.disconnect() }
             SettingsStore.refreshToken = ""
             saveSettings(_state.value.settings.copy(steamUser = ""))
             _state.update { it.copy(steam = SteamState.Offline) }
@@ -435,9 +422,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
     override fun openStorageSettings() {
         val app = getApplication<Application>()
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Intent(AndroidSettings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${app.packageName}"))
+            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${app.packageName}"))
         } else {
-            Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.packageName}"))
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.packageName}"))
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { app.startActivity(intent) }.onFailure {
             toast("打开设置失败，请手动在系统设置里允许「所有文件访问」")
@@ -460,7 +447,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
         if (old.accelerate != s.accelerate || old.proxyUrl.trim() != s.proxyUrl.trim()) {
             SteamNet.configure(s.accelerate, s.proxyUrl)
             viewModelScope.launch {
-                steam.disconnect()
+                connectLock.withLock { steam.disconnect() }
                 runCatching { ensureSteam() }
             }
         }
