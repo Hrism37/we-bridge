@@ -301,6 +301,8 @@ class SteamSession(
         val cdn = Client(c)
         var manifest: DepotManifest? = null
         var lastError: Throwable? = null
+        var selectedServer: Server? = null
+        var selectedToken: String? = null
         for (s in servers.take(4)) {
             try {
                 val token = runCatching {
@@ -309,7 +311,11 @@ class SteamSession(
 
                 manifest = cdn.downloadManifestFuture(DEPOT_ID, manifestId, requestCode, s, key, null, token)
                     .get(45, TimeUnit.SECONDS)
-                if (manifest != null) break
+                if (manifest != null) {
+                    selectedServer = s
+                    selectedToken = token
+                    break
+                }
             } catch (t: Throwable) {
                 lastError = t
                 onLog("节点 ${s.host} 失败，换下一个")
@@ -331,12 +337,15 @@ class SteamSession(
 
         val done = AtomicLong(0)
         val sem = Semaphore(concurrency.coerceIn(1, 8))
-        val server = servers.first()
+        // 重要：下载分块时必须带上 CDN auth token（getCDNAuthToken 的结果）。
+        // 之前这里传的是 null，付费 App 的 CDN 可能需要 token，会在下载阶段 403。
+        val server = selectedServer ?: servers.first()
+        val token = selectedToken
 
         files.map { file ->
             scope.launch {
                 sem.withPermit {
-                    writeFile(cdn, server, null, file, key, destDir, done, total, onProgress)
+                    writeFile(cdn, server, token, file, key, destDir, done, total, onProgress)
                 }
             }
         }.forEach { it.join() }
