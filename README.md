@@ -4,7 +4,7 @@
 
 ## 它能做什么
 
-- **搜索并下载**工坊作品（Steam 账号登录后下载自己有权访问的壁纸）
+- **粘贴工坊链接并下载**：把 Steam 创意工坊壁纸链接粘到首页，登录后下载自己有权访问的壁纸（不提供站内搜索）
 - **Steam 扫码登录**：设置页点“扫码登录”，用 Steam 手机 App 扫码确认
 - **直接播放视频壁纸**：下载完点「播放」，全屏、循环播放原版 mp4/webm
 - **导出**：把作品原始文件复制到下载目录，视频自动通知相册/下载
@@ -13,6 +13,7 @@
 ## 目前支持范围
 
 - ✅ 视频壁纸：下载 + App 内全屏循环播放 + 导出
+- ✅ 网页壁纸：下载 + App 内 WebView 本地加载（index.html，不联网）+ 导出
 - ⚠️ 场景壁纸：能下载和导出原始文件，但 App 内暂不渲染（需要桌面版渲染引擎）
 - ❌ 应用程序壁纸：需要 Windows 环境，暂不支持
 
@@ -47,8 +48,8 @@ Actions → build → Run workflow
 
 - 工坊下载走 Steam CM + CDN：`getDepotDecryptionKey` → `getManifestRequestCode`
   → `downloadManifest` → 分块拉密文 → AES-CBC 解密 + LZMA/Zstd 解压
-- 下载到 `source/<id>/` 后通过 `project.json` 类型与视频文件判断壁纸类型
-- 视频播放用 Android 原生 VideoView，全屏横屏、循环播放
+- 下载到 `source/<id>/` 后按文件判断类型：`scene.pkg` → 场景，`index.html` → 网页，其余有视频 → 视频
+- 视频播放用 Android 原生 VideoView（全屏横屏、循环播放），网页壁纸用本地 WebView 加载
 
 ## 边界
 

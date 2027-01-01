@@ -277,11 +277,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
 
     override fun play(id: Long) {
         val wp = _state.value.wallpapers.firstOrNull { it.id == id } ?: return
+        val dir = wp.dir ?: Paths.sourceDir(id).takeIf { it.isDirectory }
+        if (wp.kind == Kind.WEB) {
+            val html = dir?.let { File(it, "index.html") }
+            if (html == null || !html.isFile) {
+                toast("网页壁纸的 index.html 不在了")
+                return
+            }
+            val intent = Intent(getApplication(), PlayerActivity::class.java)
+                .putExtra(PlayerActivity.EXTRA_DIR, dir.absolutePath)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { getApplication<Application>().startActivity(intent) }
+                .onFailure { toast("打开网页壁纸失败：${it.message ?: "未知"}") }
+            return
+        }
         if (wp.kind != Kind.VIDEO) {
             toast("场景壁纸暂不支持在 App 内渲染，先导出文件")
             return
         }
-        val dir = wp.dir ?: Paths.sourceDir(id).takeIf { it.isDirectory }
         val video = dir?.let { Packager.videoOf(it) }
         if (video == null) {
             toast("视频文件已经不在了")

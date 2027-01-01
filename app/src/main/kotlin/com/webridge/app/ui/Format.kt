@@ -31,6 +31,7 @@ fun eta(seconds: Int): String = when {
 
 fun kindLabel(kind: Kind): String = when (kind) {
     Kind.VIDEO -> "视频"
+    Kind.WEB -> "网页"
     Kind.SCENE -> "场景"
     Kind.OTHER -> "未知"
 }

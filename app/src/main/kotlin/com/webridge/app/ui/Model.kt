@@ -2,8 +2,8 @@ package com.webridge.app.ui
 
 import java.io.File
 
-/** 壁纸类型。视频最稳，场景还没验证。 */
-enum class Kind { VIDEO, SCENE, OTHER }
+/** 壁纸类型。视频、网页可 App 内播放；场景暂不支持 App 内渲染。 */
+enum class Kind { VIDEO, WEB, SCENE, OTHER }
 
 /** 一条本地作品的当前状态。 */
 enum class Stage { IDLE, QUEUED, DOWNLOADING, PACKAGING, READY, FAILED }

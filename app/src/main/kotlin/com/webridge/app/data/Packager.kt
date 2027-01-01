@@ -24,6 +24,7 @@ object Packager {
         return when {
             names.any { it == "scene.pkg" } -> Kind.SCENE
             names.any { it.startsWith("scene.pkg.") } -> Kind.SCENE
+            names.any { it == "index.html" } -> Kind.WEB
             names.any { VIDEO_EXT.any { ext -> it.endsWith(ext) } } -> Kind.VIDEO
             else -> Kind.OTHER
         }
@@ -53,6 +54,7 @@ object Packager {
         return when (kind) {
             Kind.VIDEO -> buildVideo(id, sourceDir, onStep)
             Kind.SCENE -> buildScene(id, sourceDir, onStep)
+            Kind.WEB -> throw UnsupportedException("网页壁纸不需要打包")
             Kind.OTHER -> throw UnsupportedException("不认识这个壁纸的格式")
         }
     }

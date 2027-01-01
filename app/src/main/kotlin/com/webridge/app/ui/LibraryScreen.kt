@@ -193,7 +193,7 @@ private fun WallpaperRow(w: Wallpaper, actions: Actions, enabled: Boolean) {
                 }
 
                 Stage.READY -> {
-                    if (w.kind == Kind.VIDEO) {
+                    if (w.kind == Kind.VIDEO || w.kind == Kind.WEB) {
                         PrimaryAction(
                             text = "播放",
                             icon = Icons.Outlined.PlayArrow,
