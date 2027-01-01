@@ -341,11 +341,13 @@ class SteamSession(
         // 之前这里传的是 null，付费 App 的 CDN 可能需要 token，会在下载阶段 403。
         val server = selectedServer ?: servers.first()
         val token = selectedToken
+        // 首选节点 + 其它候选节点：单个分块失败时自动换节点重试。
+        val candidateServers = listOf(server) + servers.take(6).filter { (it.host ?: "") != (server.host ?: "") }
 
         files.map { file ->
             scope.launch {
                 sem.withPermit {
-                    writeFile(cdn, server, token, file, key, destDir, done, total, onProgress)
+                    writeFile(cdn, candidateServers, token, file, key, destDir, done, total, onProgress)
                 }
             }
         }.forEach { it.join() }
@@ -356,7 +358,7 @@ class SteamSession(
 
     private suspend fun writeFile(
         cdn: Client,
-        server: Server,
+        servers: List<Server>,
         token: String?,
         file: FileData,
         key: ByteArray,
@@ -370,7 +372,7 @@ class SteamSession(
         RandomAccessFile(out, "rw").use { raf ->
             raf.setLength(0)
             file.chunks.sortedBy { it.offset }.forEach { chunk: ChunkData ->
-                val plain = downloadChunk(cdn, server, token, chunk, key)
+                val plain = downloadChunk(cdn, servers, token, chunk, key)
                 raf.seek(chunk.offset)
                 raf.write(plain)
                 val n = done.addAndGet(plain.size.toLong())
@@ -381,22 +383,24 @@ class SteamSession(
 
     private suspend fun downloadChunk(
         cdn: Client,
-        server: Server,
+        servers: List<Server>,
         token: String?,
         chunk: ChunkData,
         key: ByteArray,
     ): ByteArray {
         var last: Throwable? = null
-        repeat(3) { attempt ->
-            try {
-                val encrypted = ByteArray(chunk.compressedLength)
-                cdn.downloadDepotChunk(DEPOT_ID, chunk, server, encrypted, null, null, token)
-                val plain = ByteArray(chunk.uncompressedLength)
-                val n = DepotChunk.process(chunk, encrypted, plain, key)
-                return if (n == plain.size) plain else plain.copyOf(n)
-            } catch (t: Throwable) {
-                last = t
-                delay(400L * (attempt + 1))
+        for (server in servers) {
+            repeat(2) { attempt ->
+                try {
+                    val encrypted = ByteArray(chunk.compressedLength)
+                    cdn.downloadDepotChunk(DEPOT_ID, chunk, server, encrypted, null, null, token)
+                    val plain = ByteArray(chunk.uncompressedLength)
+                    val n = DepotChunk.process(chunk, encrypted, plain, key)
+                    return if (n == plain.size) plain else plain.copyOf(n)
+                } catch (t: Throwable) {
+                    last = t
+                    delay(300L * (attempt + 1))
+                }
             }
         }
         throw SteamException("分块下载失败：${last?.message}")
