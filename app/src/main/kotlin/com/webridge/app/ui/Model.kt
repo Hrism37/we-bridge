@@ -43,10 +43,19 @@ sealed interface SteamState {
     data class Failed(val reason: String) : SteamState
 }
 
+/** Steam 扫码登录流程状态。 */
+sealed interface QrLoginState {
+    data object Idle : QrLoginState
+    data object Starting : QrLoginState
+    data class Waiting(val url: String) : QrLoginState
+    data class Failed(val reason: String) : QrLoginState
+}
+
 /** 页面容器读取的完整状态。 */
 data class AppState(
     val wallpapers: List<Wallpaper> = emptyList(),
     val steam: SteamState = SteamState.Offline,
+    val qr: QrLoginState = QrLoginState.Idle,
     val we: WeState = WeState.UNKNOWN,
     val busy: Boolean = false,
     val toast: String? = null,
@@ -75,6 +84,8 @@ interface Actions {
     fun delete(id: Long)
     fun export(id: Long)
     fun login(user: String, token: String)
+    fun startQrLogin()
+    fun cancelQrLogin()
     fun logout()
     fun saveSettings(s: Settings)
     fun clearCache()

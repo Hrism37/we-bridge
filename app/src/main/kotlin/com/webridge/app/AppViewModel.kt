@@ -10,10 +10,12 @@ import com.webridge.app.data.Paths
 import com.webridge.app.data.SettingsStore
 import com.webridge.app.data.WorkshopApi
 import com.webridge.app.net.SteamNet
+import com.webridge.app.steam.SteamQr
 import com.webridge.app.steam.SteamSession
 import com.webridge.app.ui.Actions
 import com.webridge.app.ui.AppState
 import com.webridge.app.ui.Kind
+import com.webridge.app.ui.QrLoginState
 import com.webridge.app.ui.Settings
 import com.webridge.app.ui.ShizukuState
 import com.webridge.app.ui.Stage
@@ -26,6 +28,7 @@ import com.webridge.app.work.ShizukuKeeper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,6 +47,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
 
     private val steam: SteamSession by lazy { SteamSession(File(app.cacheDir, "steam")) }
     private val jobs = HashMap<Long, Job>()
+    private var qrJob: Job? = null
     private val jobsLock = Mutex()
     private val connectLock = Mutex()
     private val shizukuListener: (ShizukuState) -> Unit = { s ->
@@ -351,8 +355,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
         }
     }
 
+    override fun startQrLogin() {
+        qrJob?.cancel()
+        qrJob = viewModelScope.launch {
+            _state.update { it.copy(qr = QrLoginState.Starting) }
+            try {
+                val session = withContext(Dispatchers.IO) { SteamQr.begin() }
+                _state.update { it.copy(qr = QrLoginState.Waiting(session.challengeUrl)) }
+                val deadline = System.currentTimeMillis() + 300_000L
+                while (System.currentTimeMillis() < deadline) {
+                    delay(session.intervalSeconds * 1000L)
+                    val result = withContext(Dispatchers.IO) { SteamQr.poll(session) }
+                    if (result != null) {
+                        _state.update { it.copy(qr = QrLoginState.Idle) }
+                        login(result.accountName, result.refreshToken)
+                        return@launch
+                    }
+                }
+                _state.update { it.copy(qr = QrLoginState.Failed("二维码已过期，请重新生成")) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _state.update { it.copy(qr = QrLoginState.Failed(t.message ?: "扫码登录启动失败")) }
+            }
+        }
+    }
+
+    override fun cancelQrLogin() {
+        qrJob?.cancel()
+        qrJob = null
+        _state.update { it.copy(qr = QrLoginState.Idle) }
+    }
+
     override fun logout() {
+        qrJob?.cancel()
+        qrJob = null
         viewModelScope.launch {
+            _state.update { it.copy(qr = QrLoginState.Idle) }
             steam.disconnect()
             SettingsStore.refreshToken = ""
             saveSettings(_state.value.settings.copy(steamUser = ""))

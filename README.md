@@ -4,7 +4,8 @@
 
 ## 它能做什么
 
-- **搜索并下载**工坊作品（匿名可下公开作品，需要授权的再登录 Steam）
+- **搜索并下载**工坊作品（登录拥有 Wallpaper Engine 的 Steam 账号后下载）
+- **Steam 扫码登录**：设置页点“扫码登录”，用 Steam 手机 App 扫码确认即可，无需手动填 token
 - **打包**成 Wallpaper Engine 安卓端认的 MPKG
 - **一键导入**：直接调起 Wallpaper Engine 的导入界面
 - **导出**：把 MPKG 解回文件夹，视频/贴图都是普通文件
